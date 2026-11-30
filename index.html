@@ -171,7 +171,7 @@ input[type=text]:focus,input[type=password]:focus{border-color:var(--accent)}
     </div>
     <div class="hero-r">
       <div class="eyebrow">Painel ao vivo · Binance</div>
-      <h2>As 10 criptos mais negociadas, lidas em três tempos.</h2>
+      <h2>As 10 principais criptos, lidas em três tempos.</h2>
       <p>Tendência, força, volatilidade e volume em 1 hora, 4 horas e diário, com rompimentos, LTA e LTB, bandas, Fibonacci, posicionamento no mercado futuro e sugestões de compra em teste com placar.</p>
       <section class="summary" id="summary" aria-live="polite"></section>
       <section class="agenda" id="agenda" aria-live="polite"><div class="k">Agenda do dólar · alto impacto</div><div class="empty">carregando calendário…</div></section>
@@ -190,7 +190,7 @@ input[type=text]:focus,input[type=password]:focus{border-color:var(--accent)}
       <button type="button" class="primary" id="btnTg">Avisos no Telegram</button>
     </div>
   </div>
-  <section class="grid" id="grid"><div class="skel">// buscando os ativos mais negociados…</div></section>
+  <section class="grid" id="grid"><div class="skel">// buscando as principais criptos…</div></section>
   <p class="note">
     Leitura técnica automática a partir de dados públicos da Binance (velas de 1 hora, 4 horas e diárias, só velas já fechadas).
     As sugestões de compra seguem uma regra fixa que ainda está em teste: o placar mostra como essa mesma regra teria se saído nas velas
@@ -686,6 +686,7 @@ function mktLine(coin, D){
 }
 
 /* ===================== DADOS ===================== */
+const CORE = ['BTC', 'ETH', 'SOL', 'XRP', 'BNB', 'DOGE', 'ADA', 'TRX', 'LINK', 'AVAX'];
 const HOSTS = ['https://data-api.binance.vision', 'https://api.binance.com'];
 async function bget(path){
   let lastErr;
@@ -723,7 +724,8 @@ async function refreshAll(){
     setStatus('atualizando…');
     await refreshNews(false);
     const tickers = await bget('/api/v3/ticker/24hr');
-    const top = Engine.pickTop(tickers, 10);
+    // Lista fixa das principais criptos (antes eram as 10 mais negociadas, o que trazia ativos novos e tokens de nicho)
+    const top = CORE.map(b => tickers.find(t => t.symbol === b + 'USDT')).filter(Boolean).map(t => ({...t, base: t.symbol.slice(0, -4)}));
     state.coins = top.map(t => ({sym: t.symbol, base: t.base, price: +t.lastPrice, chg: +t.priceChangePercent, vol: +t.quoteVolume}));
     const [results] = await Promise.all([Promise.allSettled(state.coins.map(c => loadCoin(c.sym))), refreshFutures()]);
     const prev = state.data; state.data = {};
@@ -765,7 +767,7 @@ function render(){
     box('Diário', `${d1.up} em alta`, `${d1.down} em baixa · ${d1.side} lateral`),
     box('4 horas', `${h4.up} em alta`, `${h4.down} em baixa · ${h4.side} lateral`),
     box('Sugestões agora', String(nSug), hold && nSug ? 'suspensas: notícia do dólar perto' : 'compras em teste, nos dois prazos'),
-    box('Ativos', String(state.coins.length), 'mais negociados contra USDT')
+    box('Ativos', String(state.coins.length), 'principais criptos contra USDT')
   );
   const grid = document.getElementById('grid'); grid.replaceChildren();
   const list = state.coins.filter(c => { const D = state.data[c.sym]; if (!D) return false; if (state.filter === 'sug') return HZ.some(h => D.S[h.key]?.on); if (state.filter === 'ev') return ['1h', '4h', '1d'].some(tf => (D.T[tf]?.events || []).some(e => e.ago === 0)); return true; });
@@ -930,18 +932,23 @@ function isStrongEvent(e, tf){
   if (e.type === 'borda' && /^Fechou fora/.test(e.title) && tf === '1d') return true;
   return false;
 }
+let sentMem = null; const seenCoins = new Set();
 function notify(prev){
   const c = tgCfg(); if (!c.on) return;
-  const sent = LS.get('sc_sent', {});
+  if (!sentMem) sentMem = LS.get('sc_sent', {});
+  const sent = sentMem;
   for (const coin of state.coins){
     const D = state.data[coin.sym]; if (!D) continue;
+    // ativo que aparece pela primeira vez nesta sessão: só registra o estado atual, sem avisar
+    const fresh = state.firstRun || !seenCoins.has(coin.sym);
+    seenCoins.add(coin.sym);
     for (const hz of HZ){
       const S = D.S[hz.key]; if (!S?.on) continue;
       const key = `${coin.sym}|${hz.key}|${S.barTime}`;
       if (sent[key]) continue;
       if (newsHold(Date.now())) continue; // segura: se a sugestão continuar valendo depois da janela, sai no ciclo seguinte
       sent[key] = Date.now();
-      if (state.firstRun) continue; // na primeira carga só registra, para não disparar avisos antigos
+      if (fresh) continue; // na primeira vez que vê o ativo só registra, para não disparar avisos antigos
       const B = D.B[hz.key];
       tgEnqueue([
         `SUGESTAO DE COMPRA (hipotese em teste) - ${coin.base}/USDT`,
@@ -958,14 +965,14 @@ function notify(prev){
         for (const e of (D.T[tf]?.events || []).filter(z => z.ago === 0 && isStrongEvent(z, tf))){
           const key = `ev|${coin.sym}|${tf}|${e.type}|${e.title}|${e.time}`;
           if (sent[key]) continue; sent[key] = Date.now();
-          if (state.firstRun) continue;
+          if (fresh) continue;
           tgEnqueue(`${coin.base}/USDT (${TFNAME[tf]}): ${e.title}\n${e.detail}\nPreco ${fmtPx(coin.price)}. Evento tecnico, nao e sinal de compra ou venda.`);
         }
       }
     }
     for (const tf of ['4h', '1d']){
       const now = D.A[tf]?.trend, before = prev[coin.sym]?.A[tf]?.trend;
-      if (!state.firstRun && now && before && now !== before){
+      if (!fresh && now && before && now !== before){
         tgEnqueue(`${coin.base}/USDT: tendencia no ${TFNAME[tf]} mudou de ${trendWord(before).toLowerCase()} para ${trendWord(now).toLowerCase()} (preco ${fmtPx(coin.price)}).`);
       }
     }
